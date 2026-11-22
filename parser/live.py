@@ -1,0 +1,194 @@
+"""Реальное состояние света по данным ДТЕК (раз в 5 минут, после графика).
+
+Для каждой улицы делает тот же запрос, что форма на сайте (method=getHomeNum). ДТЕК отдаёт по каждому дому
+то же, что жёлтый блок «За вашою адресою в даний момент відсутня електроенергія»:
+  sub_type   — причина: «Аварійні ремонтні роботи», «Екстренні відключення…», «Стабілізаційне відключення…»
+  start_date — «04:02 22.11.2026», end_date — «11:03 22.11.2026» (орієнтовний час відновлення)
+  sub_type_reason — ["GPV1.1"]
+Пустой sub_type/start_date — свет по адресу есть.
+
+Улицы:
+  1) watch.json — улицы из адресов подписчиков Telegram-бота (только «город|улица», без домов и без людей);
+  2) выборка — по 3 улицы Одессы на каждую группу из ночного addresses.json, чтобы понять, массовое ли отключение.
+
+Выход (stdout): {"at", "update", "checked": ["город|улица", …],
+                  "addr":   {"город|улица": {"дом": ["причина", "начало", "конец"]}}   — только дома без света,
+                  "groups": {"3.1": {"checked": 14, "off": 9, "reason": "…", "start": "…", "end": "…"}}}
+"""
+import argparse
+import asyncio
+import gzip
+import json
+import sys
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
+
+from playwright.async_api import async_playwright
+
+from dtek import URL, norm_group
+from addresses import JS_META, JS_HOUSES
+
+ODESA = "м. Одеса"
+PER_GROUP = 3
+CONCURRENCY = 4
+PAUSE = 0.2
+
+
+def log(*a):
+    print(*a, file=sys.stderr, flush=True)
+
+
+def load_json(path):
+    if not path:
+        return None
+    try:
+        op = gzip.open if path.endswith(".gz") else open
+        with op(path, "rt", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception as e:
+        log(f"не прочитал {path}: {e}")
+        return None
+
+
+def sample_streets(addr_db) -> list[str]:
+    """По каждой группе — улицы Одессы, где больше всего домов этой группы."""
+    if not addr_db:
+        return []
+    by_group = defaultdict(Counter)
+    for key, houses in (addr_db.get("streets") or {}).items():
+        city = key.split("|", 1)[0] if "|" in key else ODESA
+        if city != ODESA:
+            continue
+        for gs in houses.values():
+            for g in str(gs).split(","):
+                if g:
+                    by_group[g][key] += 1
+    out = []
+    for g in sorted(by_group):
+        out += [k for k, _ in by_group[g].most_common(PER_GROUP)]
+    return out
+
+
+def parse_live(text):
+    """None — ответ не тот; иначе {дом: (причина|"", начало, конец, [группы])}."""
+    try:
+        j = json.loads(text)
+    except ValueError:
+        return None
+    data = j.get("data") if isinstance(j, dict) else None
+    if not isinstance(data, dict):
+        return {} if isinstance(j, dict) and "result" in j else None
+    out = {}
+    for house, info in data.items():
+        if not isinstance(info, dict):
+            continue
+        reasons = info.get("sub_type_reason") or []
+        if isinstance(reasons, str):
+            reasons = [reasons]
+        gs = sorted({norm_group(str(r)) for r in reasons if str(r).startswith("GPV")})
+        out[str(house).strip()] = (
+            str(info.get("sub_type") or "").strip(),
+            str(info.get("start_date") or "").strip(),
+            str(info.get("end_date") or "").strip(),
+            gs,
+        )
+    return out
+
+
+def ts(s):
+    """«11:03 22.11.2026» → сортируемый ключ."""
+    try:
+        return datetime.strptime(s, "%H:%M %d.%m.%Y")
+    except ValueError:
+        return None
+
+
+async def run(headless, streets):
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=headless, args=["--disable-blink-features=AutomationControlled"])
+        ctx = await browser.new_context(
+            locale="uk-UA", timezone_id="Europe/Kyiv",
+            user_agent=("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                        "(KHTML, like Gecko) Chrome/130.0 Safari/537.36"))
+        page = await ctx.new_page()
+        await page.goto(URL, wait_until="domcontentloaded", timeout=90000)
+        await page.wait_for_function("() => typeof DisconSchedule !== 'undefined' && DisconSchedule.fact", timeout=90000)
+        meta = await page.evaluate(JS_META)
+        sem = asyncio.Semaphore(CONCURRENCY)
+        res, first = {}, [True]
+
+        async def one(key):
+            city, street = key.split("|", 1) if "|" in key else (ODESA, key)
+            for attempt in range(2):
+                async with sem:
+                    try:
+                        r = await page.evaluate(JS_HOUSES, {"city": city, "street": street,
+                                                            "update": meta["update"], "csrf": meta["csrf"]})
+                    except Exception as e:
+                        r = {"status": 0, "text": str(e)}
+                    await asyncio.sleep(PAUSE)
+                if first[0]:
+                    first[0] = False
+                    log(f"проба {key!r}: HTTP {r['status']} {r['text'][:700]}")
+                h = parse_live(r["text"]) if r["status"] == 200 else None
+                if h is not None:
+                    res[f"{city}|{street}"] = h
+                    return
+                await asyncio.sleep(3)
+            log(f"не ответила улица {key!r}")
+
+        await asyncio.gather(*(one(k) for k in streets))
+        await browser.close()
+        return meta["update"], res
+
+
+def build(update, res, watch):
+    watch = set(watch)
+    addr, groups = {}, defaultdict(lambda: {"checked": 0, "off": 0, "r": Counter(), "s": [], "e": []})
+    for key, houses in res.items():
+        for house, (reason, start, end, gs) in houses.items():
+            off = bool(reason or start)
+            if off and key in watch:
+                addr.setdefault(key, {})[house] = [reason, start, end]
+            if key.startswith(ODESA + "|"):
+                for g in gs:
+                    G = groups[g]
+                    G["checked"] += 1
+                    if off:
+                        G["off"] += 1
+                        G["r"][reason] += 1
+                        if ts(start): G["s"].append(start)
+                        if ts(end): G["e"].append(end)
+    gout = {}
+    for g, G in sorted(groups.items()):
+        o = {"checked": G["checked"], "off": G["off"]}
+        if G["off"]:
+            o["reason"] = G["r"].most_common(1)[0][0]
+            if G["s"]: o["start"] = min(G["s"], key=ts)
+            if G["e"]: o["end"] = max(G["e"], key=ts)
+        gout[g] = o
+    return {
+        "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "update": update,
+        "checked": sorted(k for k in res if k in watch),
+        "addr": addr,
+        "groups": gout,
+    }
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--headed", action="store_true")
+    ap.add_argument("--watch", help="watch.json: [\"город|улица\", …]")
+    ap.add_argument("--addresses", help="addresses.json(.gz) для выборки по группам")
+    a = ap.parse_args()
+    w = load_json(a.watch) or []
+    w = [s for s in w if isinstance(s, str)][:600]
+    streets = list(dict.fromkeys(w + sample_streets(load_json(a.addresses))))
+    log(f"улиц: подписчики {len(w)}, всего {len(streets)}")
+    if not streets:
+        sys.exit("нет улиц")
+    update, res = asyncio.run(run(not a.headed, streets))
+    if not res:
+        sys.exit("ни одна улица не ответила")
+    json.dump(build(update, res, w), sys.stdout, ensure_ascii=False, separators=(",", ":"))
