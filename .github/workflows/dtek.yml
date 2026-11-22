@@ -1,6 +1,7 @@
 name: dtek-odessa
 # GitHub часто часами не запускает cron */5 в новых репо, поэтому job сам крутится в цикле:
-# каждые 5 минут берёт график и шлёт на хостинг, через ~5.5 ч перезапускает сам себя.
+# каждые 5 минут берёт график и шлёт на хостинг (push.php), затем реальное состояние по адресам
+# (жёлтый блок ДТЕК «За вашою адресою…») — live.py → push_live.php. Через ~5.5 ч перезапускает сам себя.
 # Расписание оставлено запасным: если цепочка оборвётся, cron её поднимет.
 on:
   schedule:
@@ -32,15 +33,27 @@ jobs:
           TOKEN: ${{ secrets.ELMON_TOKEN }}
         run: |
           set +e
+          API="https://elmon.arestov.net"
           end=$((SECONDS + 330*60))
           while [ $SECONDS -lt $end ]; do
             t0=$SECONDS
+            # 1) график
             if timeout 240 xvfb-run -a python fetch.py --headed > ../schedule.json; then
-              curl -sS --fail -m 60 -X POST "https://elmon.arestov.net/api/push.php" \
+              curl -sS --fail -m 60 -X POST "$API/api/push.php" \
                 -H "X-Elmon-Token: $TOKEN" -H "Content-Type: application/json" \
                 --data-binary @../schedule.json && echo " $(date -u +%H:%M) ok"
             else
               echo "$(date -u +%H:%M) fetch failed"
+            fi
+            # 2) реальное состояние: улицы подписчиков бота + по 3 улицы на группу (база адресов — раз за запуск)
+            curl -sS --fail -m 30 "$API/tg/api/watch.php" -H "X-Elmon-Token: $TOKEN" -o ../watch.json || echo "[]" > ../watch.json
+            [ -s ../addresses.json ] || curl -sS --fail -m 180 "$API/api/addresses.json" -o ../addresses.json || rm -f ../addresses.json
+            if timeout 200 xvfb-run -a python live.py --headed --watch ../watch.json --addresses ../addresses.json > ../live.json; then
+              curl -sS --fail -m 60 -X POST "$API/api/push_live.php" \
+                -H "X-Elmon-Token: $TOKEN" -H "Content-Type: application/json" \
+                --data-binary @../live.json && echo " $(date -u +%H:%M) live ok"
+            else
+              echo "$(date -u +%H:%M) live failed"
             fi
             left=$((300 - (SECONDS - t0)))
             [ $left -gt 0 ] && sleep $left
