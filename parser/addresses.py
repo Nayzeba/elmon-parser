@@ -22,8 +22,10 @@ from playwright.async_api import async_playwright
 from dtek import URL, norm_group
 
 CITY_HINT = "Одес"
-CONCURRENCY = 4
-PAUSE = 0.25          # пауза после каждого запроса, сек
+UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/130.0 Safari/537.36")
+CONCURRENCY = 2       # ДТЕК с декабря режет частые запросы — идём мягче
+PAUSE = 0.6          # пауза после каждого запроса, сек
 REOPEN_AFTER = 20     # столько ошибок подряд — заново открыть страницу (новые куки WAF)
 
 JS_META = """() => {
@@ -108,20 +110,28 @@ async def crawl(headless: bool, limit: int, budget: int) -> dict:
     async with async_playwright() as p:
         browser = await p.chromium.launch(
             headless=headless, args=["--disable-blink-features=AutomationControlled"])
-        ctx = await browser.new_context(
-            locale="uk-UA", timezone_id="Europe/Kyiv",
-            user_agent=("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                        "(KHTML, like Gecko) Chrome/130.0 Safari/537.36"))
+        ctx = await browser.new_context(locale="uk-UA", timezone_id="Europe/Kyiv", user_agent=UA)
         page = await ctx.new_page()
 
         async def open_page():
-            await page.goto(URL, wait_until="domcontentloaded", timeout=90000)
-            try:
-                await page.wait_for_function(
-                    "() => typeof DisconSchedule !== 'undefined' && DisconSchedule.fact", timeout=90000)
-            except Exception:
-                raise RuntimeError(f"нет DisconSchedule. title={await page.title()!r}")
-            return await page.evaluate(JS_META)
+            """Открыть страницу ДТЕК; при пустой странице (WAF) — новые куки и повтор с паузой."""
+            nonlocal ctx, page
+            for i in range(4):
+                try:
+                    await page.goto(URL, wait_until="domcontentloaded", timeout=90000)
+                    await page.wait_for_function(
+                        "() => typeof DisconSchedule !== 'undefined' && DisconSchedule.fact", timeout=90000)
+                    return await page.evaluate(JS_META)
+                except Exception as e:
+                    try: title = await page.title()
+                    except Exception: title = "?"
+                    log(f"страница ДТЕК не открылась (попытка {i + 1}): title={title!r} {str(e)[:120]}")
+                    await asyncio.sleep(60 * (i + 1))
+                    try: await ctx.close()
+                    except Exception: pass
+                    ctx = await browser.new_context(locale="uk-UA", timezone_id="Europe/Kyiv", user_agent=UA)
+                    page = await ctx.new_page()
+            raise RuntimeError("нет DisconSchedule после 4 попыток")
 
         meta = await open_page()
         raw = meta["streets"]
@@ -143,12 +153,12 @@ async def crawl(headless: bool, limit: int, budget: int) -> dict:
         log(f"проба {jobs[0]!r}: HTTP {probe['status']} {probe['text'][:600]}")
 
         result, fails, skipped = {}, [], []
-        state = {"bad": 0, "done": 0}
+        state = {"bad": 0, "done": 0, "dead": False}
         sem, reopen_lock = asyncio.Semaphore(CONCURRENCY), asyncio.Lock()
         t0 = time.time()
 
         async def one(city, street):
-            if time.time() - t0 > budget:
+            if time.time() - t0 > budget or state["dead"]:
                 skipped.append(f"{city}|{street}")
                 return
             key = f"{city}|{street}" if city else street
@@ -173,9 +183,16 @@ async def crawl(headless: bool, limit: int, budget: int) -> dict:
                         if state["bad"] >= REOPEN_AFTER:
                             log("много ошибок подряд — открываю страницу заново")
                             await asyncio.sleep(30)
-                            m = await open_page()
-                            meta["csrf"], meta["update"] = m["csrf"], m["update"]
+                            try:
+                                m = await open_page()
+                                meta["csrf"], meta["update"] = m["csrf"], m["update"]
+                            except Exception as e:
+                                # сайт не пускает — не теряем собранное, остальное помечаем «не успели»
+                                log(f"ДТЕК не пускает дальше: {e} — сохраняю то, что собрал")
+                                state["dead"] = True
                             state["bad"] = 0
+                if state["dead"]:
+                    skipped.append(key); return
                 await asyncio.sleep(5 * (attempt + 1))
             else:
                 fails.append(key)
@@ -195,7 +212,8 @@ async def crawl(headless: bool, limit: int, budget: int) -> dict:
         "dtek_update": meta["update"],
         "city": targets[0][0],
         "format": "city|street",
-        "partial": bool(limit) or len(fails) > len(jobs) * 0.1,
+        "partial": bool(limit) or len(fails) + len(skipped) > len(jobs) * 0.1,
+        "test": bool(limit),
         "failed": fails,
         "skipped": len(skipped),
         "streets": dict(sorted(result.items())),
