@@ -1,0 +1,51 @@
+name: dtek-addresses-kyiv
+# Ночной обход адресов Киева и Киевской обл. → ветки data-addresses-kem / data-addresses-krem
+# (хостинг забирает их сам: api/notify_regions.php раз в час). Одесский addresses.yml не трогаем.
+on:
+  schedule:
+    - cron: "47 0 * * *"
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Сколько улиц обойти (0 = все, 20 = быстрый тест)"
+        default: "0"
+
+permissions:
+  contents: write
+
+jobs:
+  crawl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        region: [kem, krem]
+    concurrency: { group: "addresses-${{ matrix.region }}", cancel-in-progress: false }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -r parser/requirements.txt
+      - name: Cache Chromium
+        uses: actions/cache@v4
+        with: { path: ~/.cache/ms-playwright, key: pw-1.48.0 }
+      - run: python -m playwright install --with-deps chromium
+      - name: Region enabled?
+        id: on
+        run: |
+          on=$(curl -sS -m 20 https://elmon.arestov.net/api/regions.json | python -c "import json,sys;print(json.load(sys.stdin).get('${{ matrix.region }}',{}).get('on',False))" || echo False)
+          echo "on=$on" >> $GITHUB_OUTPUT
+      - name: Crawl addresses
+        if: steps.on.outputs.on == 'True'
+        working-directory: parser
+        env:
+          DTEK_URL: "https://www.dtek-${{ matrix.region }}.com.ua/ua/shutdowns"
+          CITY_HINT: "${{ matrix.region == 'kem' && 'Київ' || 'Бровар' }}"
+        run: xvfb-run -a python addresses.py --headed --limit "${{ inputs.limit || '0' }}" --budget 18000 > ../addresses.json
+      - name: Publish
+        if: steps.on.outputs.on == 'True'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: gzip -9 addresses.json && bash parser/publish.sh data-addresses-${{ matrix.region }} addresses.json.gz
