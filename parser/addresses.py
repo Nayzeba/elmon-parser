@@ -11,6 +11,7 @@
 Диагностика — в stderr (видно в логе Actions).
 """
 import argparse
+import os
 import asyncio
 import json
 import sys
@@ -21,7 +22,7 @@ from playwright.async_api import async_playwright
 
 from dtek import URL, norm_group
 
-CITY_HINT = "Одес"
+CITY_HINT = os.environ.get("CITY_HINT", "Одес")   # какой город обходить первым
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/130.0 Safari/537.36")
 CONCURRENCY = 2       # ДТЕК с декабря режет частые запросы — идём мягче

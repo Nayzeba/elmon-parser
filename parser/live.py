@@ -16,6 +16,7 @@
                   "groups": {"3.1": {"checked": 14, "off": 9, "reason": "…", "start": "…", "end": "…"}}}
 """
 import argparse
+import os
 import asyncio
 import gzip
 import json
@@ -29,6 +30,8 @@ from dtek import URL, norm_group
 from addresses import JS_META, JS_HOUSES
 
 ODESA = "м. Одеса"
+# MAIN_CITY: город, по которому считаем статистику групп. Пусто — весь регион (Киев: улицы без города, Киевская обл.: все сёла)
+MAIN = os.environ.get("MAIN_CITY", ODESA)
 PER_GROUP = 3
 CONCURRENCY = 4
 PAUSE = 0.2
@@ -56,8 +59,8 @@ def sample_streets(addr_db) -> list[str]:
         return []
     by_group = defaultdict(Counter)
     for key, houses in (addr_db.get("streets") or {}).items():
-        city = key.split("|", 1)[0] if "|" in key else ODESA
-        if city != ODESA:
+        city = key.split("|", 1)[0] if "|" in key else (MAIN or None)
+        if MAIN and city != MAIN:
             continue
         for gs in houses.values():
             for g in str(gs).split(","):
@@ -118,7 +121,7 @@ async def run(headless, streets):
         res, first = {}, [True]
 
         async def one(key):
-            city, street = key.split("|", 1) if "|" in key else (ODESA, key)
+            city, street = key.split("|", 1) if "|" in key else (MAIN or None, key)
             for attempt in range(2):
                 async with sem:
                     try:
@@ -132,7 +135,7 @@ async def run(headless, streets):
                     log(f"проба {key!r}: HTTP {r['status']} {r['text'][:700]}")
                 h = parse_live(r["text"]) if r["status"] == 200 else None
                 if h is not None:
-                    res[f"{city}|{street}"] = h
+                    res[f"{city}|{street}" if city else street] = h
                     return
                 await asyncio.sleep(3)
             log(f"не ответила улица {key!r}")
@@ -150,7 +153,7 @@ def build(update, res, watch):
             off = bool(reason or start)
             if off and key in watch:
                 addr.setdefault(key, {})[house] = [reason, start, end]
-            if key.startswith(ODESA + "|"):
+            if not MAIN or key.startswith(MAIN + "|"):
                 for g in gs:
                     G = groups[g]
                     G["checked"] += 1

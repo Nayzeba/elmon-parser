@@ -7,10 +7,12 @@ window.DisconSchedule с полями:
 Статусы часа: yes | no | first | second | maybe | mfirst | msecond
 """
 import asyncio
+import os
 from datetime import datetime, timezone, timedelta
 from playwright.async_api import async_playwright
 
-URL = "https://www.dtek-oem.com.ua/ua/shutdowns"
+# регион задаётся переменной DTEK_URL (Киев: dtek-kem, Киевская обл.: dtek-krem); по умолчанию — Одесса
+URL = os.environ.get("DTEK_URL") or "https://www.dtek-oem.com.ua/ua/shutdowns"
 KYIV = timezone(timedelta(hours=2))  # дата дня берётся из unix-метки ДТЕК, сдвиг только для строки
 
 # час → две получасовые ячейки: 1 = свет есть, 0 = нет, 2 = возможно нет
