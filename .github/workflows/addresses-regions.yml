@@ -43,9 +43,19 @@ jobs:
           DTEK_URL: "https://www.dtek-${{ matrix.region }}.com.ua/ua/shutdowns"
           CITY_HINT: "${{ matrix.region == 'kem' && 'Київ' || 'Бровар' }}"
         run: xvfb-run -a python addresses.py --headed --limit "${{ inputs.limit || '0' }}" --budget 18000 > ../addresses.json
-      - name: Publish
+      - name: Publish to branch data-addresses-${{ matrix.region }}
         if: steps.on.outputs.on == 'True'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-        run: gzip -9 addresses.json && bash parser/publish.sh data-addresses-${{ matrix.region }} addresses.json.gz
+        run: |
+          set -e
+          gzip -9 -k addresses.json
+          src=$(realpath addresses.json.gz); tmp=$(mktemp -d); cd "$tmp"
+          git init -q -b data-addresses-${{ matrix.region }}
+          git config user.name "elmon-bot"; git config user.email "elmon-bot@users.noreply.github.com"
+          cp "$src" addresses.json.gz; git add addresses.json.gz; git commit -qm "addresses ${{ matrix.region }} $(date -u +%FT%TZ)"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" data-addresses-${{ matrix.region }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "addresses-${{ matrix.region }}", path: addresses.json, if-no-files-found: ignore }
