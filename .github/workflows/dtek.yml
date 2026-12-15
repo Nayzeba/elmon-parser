@@ -48,7 +48,12 @@ jobs:
             # 2) реальное состояние: улицы подписчиков бота + по 3 улицы на группу (база адресов — раз за запуск)
             curl -sS --fail -m 30 "$API/tg/api/watch.php" -H "X-Elmon-Token: $TOKEN" -o ../watch.json || echo "[]" > ../watch.json
             [ -s ../addresses.json ] || curl -sS --fail -m 180 "$API/api/addresses.json" -o ../addresses.json || rm -f ../addresses.json
-            if timeout 200 xvfb-run -a python live.py --headed --watch ../watch.json --addresses ../addresses.json > ../live.json; then
+            ok=0
+            for try in 1 2; do                     # один повтор через 20 с, а не ждать следующие 5 минут
+              if timeout 200 xvfb-run -a python live.py --headed --watch ../watch.json --addresses ../addresses.json > ../live.json; then ok=1; break; fi
+              echo "$(date -u +%H:%M) live attempt $try failed"; sleep 20
+            done
+            if [ $ok = 1 ]; then
               curl -sS --fail -m 60 -X POST "$API/api/push_live.php" \
                 -H "X-Elmon-Token: $TOKEN" -H "Content-Type: application/json" \
                 --data-binary @../live.json && echo " $(date -u +%H:%M) live ok"
