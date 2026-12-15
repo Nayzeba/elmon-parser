@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 
 from playwright.async_api import async_playwright
 
-from dtek import URL, norm_group
+from dtek import URL, PROFILE, norm_group
 from addresses import JS_META, JS_HOUSES
 
 ODESA = "м. Одеса"
@@ -108,14 +108,23 @@ def ts(s):
 
 async def run(headless, streets):
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=headless, args=["--disable-blink-features=AutomationControlled"])
-        ctx = await browser.new_context(
+        # тот же профиль, что у dtek.py (график берётся прямо перед нами) — куки WAF уже есть
+        ctx = await p.chromium.launch_persistent_context(
+            PROFILE, headless=headless, args=["--disable-blink-features=AutomationControlled"],
             locale="uk-UA", timezone_id="Europe/Kyiv",
             user_agent=("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                         "(KHTML, like Gecko) Chrome/130.0 Safari/537.36"))
-        page = await ctx.new_page()
-        await page.goto(URL, wait_until="domcontentloaded", timeout=90000)
-        await page.wait_for_function("() => typeof DisconSchedule !== 'undefined' && DisconSchedule.fact", timeout=90000)
+        page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+        for attempt in range(3):                      # защита сайта иногда держит страницу — перезагружаем, а не ждём 90 с
+            try:
+                await page.goto(URL, wait_until="domcontentloaded", timeout=60000)
+                await page.wait_for_function("() => typeof DisconSchedule !== 'undefined' && DisconSchedule.fact", timeout=40000)
+                break
+            except Exception as e:
+                log(f"страница ДТЕК не готова (попытка {attempt + 1}): {str(e)[:120]}")
+                if attempt == 2:
+                    raise
+                await asyncio.sleep(5)
         meta = await page.evaluate(JS_META)
         sem = asyncio.Semaphore(CONCURRENCY)
         res, first = {}, [True]
@@ -141,7 +150,7 @@ async def run(headless, streets):
             log(f"не ответила улица {key!r}")
 
         await asyncio.gather(*(one(k) for k in streets))
-        await browser.close()
+        await ctx.close()
         return meta["update"], res
 
 

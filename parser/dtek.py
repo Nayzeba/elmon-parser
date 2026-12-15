@@ -13,6 +13,7 @@ from playwright.async_api import async_playwright
 
 # регион задаётся переменной DTEK_URL (Киев: dtek-kem, Киевская обл.: dtek-krem); по умолчанию — Одесса
 URL = os.environ.get("DTEK_URL") or "https://www.dtek-oem.com.ua/ua/shutdowns"
+PROFILE = os.environ.get("DTEK_PROFILE") or os.path.expanduser("~/.dtek-profile")   # свой профиль на каждый регион — через env
 KYIV = timezone(timedelta(hours=2))  # дата дня берётся из unix-метки ДТЕК, сдвиг только для строки
 
 # час → две получасовые ячейки: 1 = свет есть, 0 = нет, 2 = возможно нет
@@ -36,17 +37,16 @@ def norm_group(key: str) -> str:
 
 async def fetch_raw(headless: bool = True, timeout_ms: int = 90000) -> dict:
     async with async_playwright() as p:
-        browser = await p.chromium.launch(
-            headless=headless,
+        # общий профиль браузера с live.py: куки защиты сайта (WAF) переживают запуск — второй заход проходит сразу
+        ctx = await p.chromium.launch_persistent_context(
+            PROFILE, headless=headless,
             args=["--disable-blink-features=AutomationControlled"],
-        )
-        ctx = await browser.new_context(
-            locale="uk-UA",
-            timezone_id="Europe/Kyiv",
+            locale="uk-UA", timezone_id="Europe/Kyiv",
             user_agent=("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                         "(KHTML, like Gecko) Chrome/130.0 Safari/537.36"),
         )
-        page = await ctx.new_page()
+        browser = ctx
+        page = ctx.pages[0] if ctx.pages else await ctx.new_page()
         await page.goto(URL, wait_until="domcontentloaded", timeout=timeout_ms)
         # ждём, пока WAF пропустит и объект появится
         try:

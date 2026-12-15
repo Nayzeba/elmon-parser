@@ -43,6 +43,7 @@ jobs:
               on=$(python -c "import json;print(json.load(open('../regions.json')).get('$R',{}).get('on',False))" 2>/dev/null)
               [ "$on" = "True" ] || { echo "$(date -u +%H:%M) $R off"; continue; }
               export DTEK_URL="https://www.dtek-$R.com.ua/ua/shutdowns"
+              export DTEK_PROFILE="$HOME/.dtek-profile-$R"   # куки защиты сайта — свои у каждого региона
               if [ "$R" = "kem" ]; then export MAIN_CITY=""; export CITY_HINT="Київ"; else export MAIN_CITY=""; export CITY_HINT="Бровар"; fi
               if timeout 200 xvfb-run -a python fetch.py --headed > ../s_$R.json; then
                 curl -sS --fail -m 60 -X POST "$API/api/region.php?r=$R&kind=schedule" -H "X-Elmon-Token: $TOKEN" \
