@@ -35,30 +35,39 @@ jobs:
           set +e
           API="https://elmon.arestov.net"
           end=$((SECONDS + 330*60))
+          ff=0; lf=0
+          # 3 неудачи подряд — сообщение админу в бот через хостинг (api/alert.php, не чаще раза в 30 мин)
+          alert() { python -c 'import json,sys;print(json.dumps({"kind":sys.argv[1],"text":open(sys.argv[2],errors="replace").read()[-1200:]}))' "$1" "$2" > ../alert.json 2>/dev/null \
+            && curl -sS -m 30 -X POST "$API/api/alert.php" -H "X-Elmon-Token: $TOKEN" -H "Content-Type: application/json" --data-binary @../alert.json; echo; }
           while [ $SECONDS -lt $end ]; do
             t0=$SECONDS
             # 1) график
-            if timeout 240 xvfb-run -a python fetch.py --headed > ../schedule.json; then
+            if timeout 240 xvfb-run -a python fetch.py --headed > ../schedule.json 2> ../fetch.err; then
+              ff=0; cat ../fetch.err >&2
               curl -sS --fail -m 60 -X POST "$API/api/push.php" \
                 -H "X-Elmon-Token: $TOKEN" -H "Content-Type: application/json" \
                 --data-binary @../schedule.json && echo " $(date -u +%H:%M) ok"
             else
-              echo "$(date -u +%H:%M) fetch failed"
+              cat ../fetch.err >&2; ff=$((ff+1)); echo "$(date -u +%H:%M) fetch failed ($ff подряд)"
+              [ $ff -eq 3 ] && alert odessa_schedule ../fetch.err
             fi
             # 2) реальное состояние: улицы подписчиков бота + по 3 улицы на группу (база адресов — раз за запуск)
             curl -sS --fail -m 30 "$API/tg/api/watch.php" -H "X-Elmon-Token: $TOKEN" -o ../watch.json || echo "[]" > ../watch.json
             [ -s ../addresses.json ] || curl -sS --fail -m 180 "$API/api/addresses.json" -o ../addresses.json || rm -f ../addresses.json
             ok=0
             for try in 1 2; do                     # один повтор через 20 с, а не ждать следующие 5 минут
-              if timeout 200 xvfb-run -a python live.py --headed --watch ../watch.json --addresses ../addresses.json > ../live.json; then ok=1; break; fi
+              if timeout 200 xvfb-run -a python live.py --headed --watch ../watch.json --addresses ../addresses.json > ../live.json 2> ../live.err; then ok=1; break; fi
+              cat ../live.err >&2
               echo "$(date -u +%H:%M) live attempt $try failed"; sleep 20
             done
             if [ $ok = 1 ]; then
+              lf=0; cat ../live.err >&2
               curl -sS --fail -m 60 -X POST "$API/api/push_live.php" \
                 -H "X-Elmon-Token: $TOKEN" -H "Content-Type: application/json" \
                 --data-binary @../live.json && echo " $(date -u +%H:%M) live ok"
             else
-              echo "$(date -u +%H:%M) live failed"
+              lf=$((lf+1)); echo "$(date -u +%H:%M) live failed ($lf подряд)"
+              [ $lf -eq 3 ] && alert odessa_live ../live.err
             fi
             left=$((300 - (SECONDS - t0)))
             [ $left -gt 0 ] && sleep $left
