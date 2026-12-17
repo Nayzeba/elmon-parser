@@ -36,8 +36,10 @@ jobs:
           API="https://elmon.arestov.net"
           RAW="https://raw.githubusercontent.com/$REPO"
           end=$((SECONDS + 330*60))
+          n=0
           while [ $SECONDS -lt $end ]; do
-            t0=$SECONDS
+            t0=$SECONDS; n=$((n+1))
+            SAMPLE=""; [ $((n % 3)) -ne 1 ] && SAMPLE="--no-sample"
             curl -sS -m 20 "$API/api/regions.json?t=$t0" -o ../regions.json || echo '{}' > ../regions.json
             for R in kem krem; do
               on=$(python -c "import json;print(json.load(open('../regions.json')).get('$R',{}).get('on',False))" 2>/dev/null)
@@ -45,19 +47,24 @@ jobs:
               export DTEK_URL="https://www.dtek-$R.com.ua/ua/shutdowns"
               export DTEK_PROFILE="$HOME/.dtek-profile-$R"   # куки защиты сайта — свои у каждого региона
               if [ "$R" = "kem" ]; then export MAIN_CITY=""; export CITY_HINT="Київ"; else export MAIN_CITY=""; export CITY_HINT="Бровар"; fi
-              if timeout 200 xvfb-run -a python fetch.py --headed > ../s_$R.json; then
-                curl -sS --fail -m 60 -X POST "$API/api/region.php?r=$R&kind=schedule" -H "X-Elmon-Token: $TOKEN" \
-                  -H "Content-Type: application/json" --data-binary @../s_$R.json && echo " $(date -u +%H:%M) $R ok"
-              else echo "$(date -u +%H:%M) $R fetch failed"; fi
               curl -sS --fail -m 30 "$API/tg/api/watch.php?r=$R" -H "X-Elmon-Token: $TOKEN" -o ../w_$R.json || echo "[]" > ../w_$R.json
               [ -s ../a_$R.json.gz ] || curl -sS --fail -m 180 "$RAW/data-addresses-$R/addresses.json.gz" -o ../a_$R.json.gz || rm -f ../a_$R.json.gz
               ADDR=""; [ -s ../a_$R.json.gz ] && ADDR="--addresses ../a_$R.json.gz"
-              if timeout 200 xvfb-run -a python live.py --headed --watch ../w_$R.json $ADDR > ../l_$R.json; then
+              rm -f ../s_$R.json
+              # одна загрузка страницы: и график, и данные по адресам; на хостинг сначала график, потом адреса
+              timeout 240 xvfb-run -a python live.py --headed --watch ../w_$R.json $ADDR --schedule-out ../s_$R.json \
+                   --source "dtek-$R.com.ua" --sample-cache ../c_$R.json $SAMPLE > ../l_$R.json; LOK=$?
+              if [ -s ../s_$R.json ]; then
+                curl -sS --fail -m 60 -X POST "$API/api/region.php?r=$R&kind=schedule" -H "X-Elmon-Token: $TOKEN" \
+                  -H "Content-Type: application/json" --data-binary @../s_$R.json && echo " $(date -u +%H:%M) $R ok"
+              else echo "$(date -u +%H:%M) $R fetch failed"; fi
+              if [ $LOK = 0 ]; then
                 curl -sS --fail -m 60 -X POST "$API/api/region.php?r=$R&kind=live" -H "X-Elmon-Token: $TOKEN" \
                   -H "Content-Type: application/json" --data-binary @../l_$R.json && echo " $(date -u +%H:%M) $R live ok"
               else echo "$(date -u +%H:%M) $R live failed"; fi
             done
-            left=$((300 - (SECONDS - t0)))
+            H=$(date -u +%-H); P=300; { [ $H -ge 23 ] || [ $H -lt 4 ]; } && P=900
+            left=$((P - (SECONDS - t0)))
             [ $left -gt 0 ] && sleep $left
           done
       - name: Relaunch

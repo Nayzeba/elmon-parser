@@ -17,6 +17,7 @@
 """
 import argparse
 import os
+import random
 import asyncio
 import gzip
 import json
@@ -26,15 +27,15 @@ from datetime import datetime, timezone
 
 from playwright.async_api import async_playwright
 
-from dtek import URL, PROFILE, norm_group
+from dtek import URL, PROFILE, norm_group, normalize
 from addresses import JS_META, JS_HOUSES
 
 ODESA = "м. Одеса"
 # MAIN_CITY: город, по которому считаем статистику групп. Пусто — весь регион (Киев: улицы без города, Киевская обл.: все сёла)
 MAIN = os.environ.get("MAIN_CITY", ODESA)
 PER_GROUP = 3
-CONCURRENCY = 4
-PAUSE = 0.2
+CONCURRENCY = 2          # мягче к сайту ДТЕК: 2 запроса параллельно и случайная пауза между ними
+PAUSE = (0.4, 1.2)
 
 
 def log(*a):
@@ -115,6 +116,8 @@ async def run(headless, streets):
             user_agent=("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                         "(KHTML, like Gecko) Chrome/130.0 Safari/537.36"))
         page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+        # картинки, шрифты и видео не нужны — меньше запросов к ДТЕК (скрипты оставляем: на них проверка Incapsula)
+        await page.route("**/*", lambda r: r.abort() if r.request.resource_type in ("image", "font", "media") else r.continue_())
         for attempt in range(3):                      # защита сайта иногда держит страницу — перезагружаем, а не ждём 90 с
             try:
                 await page.goto(URL, wait_until="domcontentloaded", timeout=60000)
@@ -125,6 +128,9 @@ async def run(headless, streets):
                 if attempt == 2:
                     raise
                 await asyncio.sleep(5)
+        # график — с этой же страницы, отдельный заход fetch.py больше не нужен
+        sched = normalize(await page.evaluate(
+            "() => JSON.parse(JSON.stringify({preset: DisconSchedule.preset, fact: DisconSchedule.fact}))"))
         meta = await page.evaluate(JS_META)
         sem = asyncio.Semaphore(CONCURRENCY)
         res, first = {}, [True]
@@ -138,7 +144,7 @@ async def run(headless, streets):
                                                             "update": meta["update"], "csrf": meta["csrf"]})
                     except Exception as e:
                         r = {"status": 0, "text": str(e)}
-                    await asyncio.sleep(PAUSE)
+                    await asyncio.sleep(random.uniform(*PAUSE))
                 if first[0]:
                     first[0] = False
                     log(f"проба {key!r}: HTTP {r['status']} {r['text'][:700]}")
@@ -151,7 +157,7 @@ async def run(headless, streets):
 
         await asyncio.gather(*(one(k) for k in streets))
         await ctx.close()
-        return meta["update"], res
+        return meta["update"], res, sched
 
 
 def build(update, res, watch):
@@ -193,14 +199,33 @@ if __name__ == "__main__":
     ap.add_argument("--headed", action="store_true")
     ap.add_argument("--watch", help="watch.json: [\"город|улица\", …]")
     ap.add_argument("--addresses", help="addresses.json(.gz) для выборки по группам")
+    ap.add_argument("--schedule-out", help="куда записать график (формат fetch.py) — берётся с той же страницы")
+    ap.add_argument("--source", default="dtek-oem.com.ua")
+    ap.add_argument("--no-sample", action="store_true", help="контрольные улицы групп не опрашивать, взять из --sample-cache")
+    ap.add_argument("--sample-cache", help="файл с последними ответами по контрольным улицам")
     a = ap.parse_args()
-    w = load_json(a.watch) or []
-    w = [s for s in w if isinstance(s, str)][:600]
-    streets = list(dict.fromkeys(w + sample_streets(load_json(a.addresses))))
-    log(f"улиц: подписчики {len(w)}, всего {len(streets)}")
-    if not streets:
-        sys.exit("нет улиц")
-    update, res = asyncio.run(run(not a.headed, streets))
+    w = [s for s in (load_json(a.watch) or []) if isinstance(s, str)][:600]
+    sample = sample_streets(load_json(a.addresses))
+    cache = load_json(a.sample_cache) if a.sample_cache else None
+    skip = a.no_sample and cache is not None                  # нет кэша — опрашиваем как обычно
+    streets = list(dict.fromkeys(w + ([] if skip else sample)))
+    log(f"улиц: подписчики {len(w)}, контрольные {'из кэша' if skip else len(sample)}, всего запросов {len(streets)}")
+    update, res, sched = asyncio.run(run(not a.headed, streets))
+    if a.schedule_out:
+        if sched["groups"]:
+            sched["source"] = a.source
+            with open(a.schedule_out, "w", encoding="utf-8") as f:
+                json.dump(sched, f, ensure_ascii=False, separators=(",", ":"))
+        else:
+            log("пустой график")
+    if a.sample_cache:
+        if skip:
+            for k, v in cache.items():
+                res.setdefault(k, v)
+        else:
+            sk = {k if "|" in k or not MAIN else f"{MAIN}|{k}" for k in sample}   # ключи как в res (см. one())
+            with open(a.sample_cache, "w", encoding="utf-8") as f:
+                json.dump({k: v for k, v in res.items() if k in sk}, f, ensure_ascii=False)
     if not res:
         sys.exit("ни одна улица не ответила")
     json.dump(build(update, res, w), sys.stdout, ensure_ascii=False, separators=(",", ":"))
