@@ -31,6 +31,8 @@ jobs:
         working-directory: parser
         env:
           TOKEN: ${{ secrets.ELMON_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
           set +e
           API="https://elmon.arestov.net"
@@ -69,6 +71,11 @@ jobs:
             else
               lf=$((lf+1)); echo "$(date -u +%H:%M) live failed ($lf подряд)"
               [ $lf -eq 3 ] && alert odessa_live ../live.err
+            fi
+            # 03:00 по Киеву (01 UTC) — ночной обход базы адресов: Одеса + Київ/обл. (повтор отсекают сами workflow)
+            if [ "$(date -u +%-H)" = "1" ] && [ "$ND" != "$(date -u +%F)" ]; then
+              ND=$(date -u +%F)
+              gh workflow run addresses.yml -R "$REPO" && gh workflow run addresses-regions.yml -R "$REPO" && echo "$(date -u +%H:%M) обход адресов запущен"
             fi
             # днём раз в 5 мин, ночью (01:00–06:00 по Киеву) раз в 15 мин
             H=$(date -u +%-H); P=300; { [ $H -ge 23 ] || [ $H -lt 4 ]; } && P=900

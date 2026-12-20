@@ -10,8 +10,27 @@ on:
 
 concurrency: { group: addresses, cancel-in-progress: false }
 
+permissions:
+  actions: read
+  contents: read
+
 jobs:
+  once:
+    # раз в сутки: обход запускает цепочка dtek-odessa в 03:00 по Киеву; cron ниже — запасной (GitHub часто опаздывает).
+    # Если обход за последние 20 ч уже был или идёт — этот запуск пропускаем (ручной тест с limit — всегда).
+    runs-on: ubuntu-latest
+    outputs: { go: "${{ steps.c.outputs.go }}" }
+    steps:
+      - id: c
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          if [ "${{ inputs.limit || '0' }}" != "0" ]; then echo go=1 >> $GITHUB_OUTPUT; exit 0; fi
+          n=$(gh run list -R "${{ github.repository }}" -w "${{ github.workflow }}" -L 10 --json databaseId,createdAt,conclusion,status \
+            --jq '[.[] | select(.databaseId != ${{ github.run_id }}) | select((now - (.createdAt | fromdateiso8601)) < 72000) | select(.conclusion == "success" or .status != "completed")] | length')
+          if [ "$n" = "0" ]; then echo go=1 >> $GITHUB_OUTPUT; else echo "обход за 20 ч уже был — пропуск"; echo go=0 >> $GITHUB_OUTPUT; fi
   crawl:
+    needs: once
+    if: needs.once.outputs.go == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
