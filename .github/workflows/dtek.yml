@@ -49,7 +49,9 @@ jobs:
             [ -s ../addresses.json ] || curl -sS --fail -m 180 "$API/api/addresses.json" -o ../addresses.json || rm -f ../addresses.json
             SAMPLE=""; [ $((n % 3)) -ne 1 ] && SAMPLE="--no-sample"   # контрольные улицы групп — раз в 3 цикла (~15 мин), между ними из кэша
             ok=0
-            for try in 1 2; do                     # один повтор через 20 с, а не ждать следующий цикл
+            # ДТЕК не пускает — одна загрузка без повторов
+            TRIES="1 2"; export ATTEMPTS=3; [ $ff -gt 0 ] && { TRIES="1"; export ATTEMPTS=1; }
+            for try in $TRIES; do                  # один повтор через 20 с, а не ждать следующий цикл
               rm -f ../schedule.json
               if timeout 240 xvfb-run -a python live.py --headed --watch ../watch.json --addresses ../addresses.json \
                    --schedule-out ../schedule.json --sample-cache ../sample.json $SAMPLE > ../live.json 2> ../live.err; then ok=1; break; fi
@@ -79,6 +81,7 @@ jobs:
             fi
             # днём раз в 5 мин, ночью (01:00–06:00 по Киеву) раз в 15 мин
             H=$(date -u +%-H); P=300; { [ $H -ge 23 ] || [ $H -lt 4 ]; } && P=900
+            [ $ff -gt 0 ] && P=1800   # не пускает — стучимся раз в 30 мин, после успеха снова обычный режим
             left=$((P - (SECONDS - t0)))
             [ $left -gt 0 ] && sleep $left
           done

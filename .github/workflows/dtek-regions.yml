@@ -36,9 +36,10 @@ jobs:
           API="https://elmon.arestov.net"
           RAW="https://raw.githubusercontent.com/$REPO"
           end=$((SECONDS + 330*60))
-          n=0
+          n=0; bad=0
           while [ $SECONDS -lt $end ]; do
-            t0=$SECONDS; n=$((n+1))
+            t0=$SECONDS; n=$((n+1)); got=0; tried=0
+            export ATTEMPTS=3; [ $bad = 1 ] && export ATTEMPTS=1
             SAMPLE=""; [ $((n % 3)) -ne 1 ] && SAMPLE="--no-sample"
             curl -sS -m 20 "$API/api/regions.json?t=$t0" -o ../regions.json || echo '{}' > ../regions.json
             for R in kem krem; do
@@ -50,11 +51,11 @@ jobs:
               curl -sS --fail -m 30 "$API/tg/api/watch.php?r=$R" -H "X-Elmon-Token: $TOKEN" -o ../w_$R.json || echo "[]" > ../w_$R.json
               [ -s ../a_$R.json.gz ] || curl -sS --fail -m 180 "$RAW/data-addresses-$R/addresses.json.gz" -o ../a_$R.json.gz || rm -f ../a_$R.json.gz
               ADDR=""; [ -s ../a_$R.json.gz ] && ADDR="--addresses ../a_$R.json.gz"
-              rm -f ../s_$R.json
+              rm -f ../s_$R.json; tried=1
               # одна загрузка страницы: и график, и данные по адресам; на хостинг сначала график, потом адреса
               timeout 240 xvfb-run -a python live.py --headed --watch ../w_$R.json $ADDR --schedule-out ../s_$R.json \
                    --source "dtek-$R.com.ua" --sample-cache ../c_$R.json $SAMPLE > ../l_$R.json; LOK=$?
-              if [ -s ../s_$R.json ]; then
+              if [ -s ../s_$R.json ]; then got=1
                 curl -sS --fail -m 60 -X POST "$API/api/region.php?r=$R&kind=schedule" -H "X-Elmon-Token: $TOKEN" \
                   -H "Content-Type: application/json" --data-binary @../s_$R.json && echo " $(date -u +%H:%M) $R ok"
               else echo "$(date -u +%H:%M) $R fetch failed"; fi
@@ -64,6 +65,8 @@ jobs:
               else echo "$(date -u +%H:%M) $R live failed"; fi
             done
             H=$(date -u +%-H); P=300; { [ $H -ge 23 ] || [ $H -lt 4 ]; } && P=900
+            bad=0; [ $tried = 1 ] && [ $got = 0 ] && bad=1
+            [ $bad = 1 ] && P=1800   # не пускает — раз в 30 мин
             left=$((P - (SECONDS - t0)))
             [ $left -gt 0 ] && sleep $left
           done
