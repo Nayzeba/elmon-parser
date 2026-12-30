@@ -118,6 +118,8 @@ async def run(headless, streets):
         page = ctx.pages[0] if ctx.pages else await ctx.new_page()
         # картинки, шрифты и видео не нужны — меньше запросов к ДТЕК (скрипты оставляем: на них проверка Incapsula)
         await page.route("**/*", lambda r: r.abort() if r.request.resource_type in ("image", "font", "media") else r.continue_())
+        seen = {}                                     # что сайт отдал на саму страницу — для диагностики
+        page.on("response", lambda r: seen.update(status=r.status) if r.request.resource_type == "document" else None)
         for attempt in range(3):                      # защита сайта иногда держит страницу — перезагружаем, а не ждём 90 с
             try:
                 await page.goto(URL, wait_until="domcontentloaded", timeout=60000)
@@ -125,6 +127,12 @@ async def run(headless, streets):
                 break
             except Exception as e:
                 log(f"страница ДТЕК не готова (попытка {attempt + 1}): {str(e)[:120]}")
+                try:
+                    info = (await page.title(), await page.evaluate("() => document.body ? document.body.innerText : ''"),
+                            await page.content())
+                    log(f"HTTP {seen.get('status')} title={info[0]!r} text={' '.join(info[1].split())[:300]!r} html={len(info[2])} {info[2][:300]!r}")
+                except Exception as e2:
+                    log(f"HTTP {seen.get('status')}, страницу не прочитать: {str(e2)[:120]}")
                 if attempt == 2:
                     raise
                 await asyncio.sleep(5)
