@@ -42,7 +42,9 @@ def checked_age():
 def one(name, target, age):
     j = call(SRC + name + ".json")
     meta, up = j.get("meta") or {}, j.get("lastUpdated") or ""
-    data = normalize({"fact": j.get("fact"), "preset": (j.get("preset") or {})})
+    # в источнике недельный план пустой: пустые дни убираем, иначе они рисуются как «свет весь день»
+    plan = {g: {d: h for d, h in days.items() if h} for g, days in ((j.get("preset") or {}).get("data") or {}).items()}
+    data = normalize({"fact": j.get("fact"), "preset": {"data": {g: d for g, d in plan.items() if d}}})
     if not data["groups"]:
         raise ValueError("пустой график")
     days = sorted({d for g in data["groups"].values() for d in g})
