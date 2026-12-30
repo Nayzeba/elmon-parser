@@ -61,6 +61,8 @@ def one(name, target, age):
 
 
 def main():
+    if datetime.now(ZoneInfo("Europe/Kyiv")).hour < 7:   # ночью ничего не собираем
+        return
     out = {}
     try:
         age = checked_age()
