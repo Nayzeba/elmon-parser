@@ -16,4 +16,4 @@ jobs:
         working-directory: parser
         run: |
           echo '["м. Одеса|вул. Дерибасівська"]' > ../w.json
-          timeout 600 xvfb-run -a python live.py --headed --watch ../w.json > /dev/null || true
+          timeout 600 xvfb-run -a python shot.py
