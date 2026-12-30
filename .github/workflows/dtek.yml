@@ -82,6 +82,7 @@ jobs:
             left=$((P - (SECONDS - t0)))
             [ $left -gt 0 ] && sleep $left
           done
+          exit 0   # сбои ДТЕК уже уходят в бот (alert); сам цикл не должен падать
       - name: Relaunch
         if: always()
         env:
