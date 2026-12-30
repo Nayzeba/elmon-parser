@@ -16,4 +16,4 @@ jobs:
         working-directory: parser
         run: |
           echo '["м. Одеса|вул. Дерибасівська"]' > ../w.json
-          timeout 600 xvfb-run -a python shot.py
+          for R in kem krem; do echo "REGION $R"; DTEK_URL="https://www.dtek-$R.com.ua/ua/shutdowns" timeout 200 xvfb-run -a python shot.py; done
