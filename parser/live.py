@@ -36,6 +36,7 @@ MAIN = os.environ.get("MAIN_CITY", ODESA)
 PER_GROUP = 3
 CONCURRENCY = 2          # мягче к сайту ДТЕК: 2 запроса параллельно и случайная пауза между ними
 PAUSE = (0.4, 1.2)
+ATTEMPTS = int(os.environ.get("ATTEMPTS") or 3)   # пока ДТЕК не пускает, workflow ставит 1
 
 
 def log(*a):
@@ -120,7 +121,7 @@ async def run(headless, streets):
         await page.route("**/*", lambda r: r.abort() if r.request.resource_type in ("image", "font", "media") else r.continue_())
         seen = {}                                     # что сайт отдал на саму страницу — для диагностики
         page.on("response", lambda r: seen.update(status=r.status) if r.request.resource_type == "document" else None)
-        for attempt in range(3):                      # защита сайта иногда держит страницу — перезагружаем, а не ждём 90 с
+        for attempt in range(ATTEMPTS):               # защита сайта иногда держит страницу — перезагружаем, а не ждём 90 с
             try:
                 await page.goto(URL, wait_until="domcontentloaded", timeout=60000)
                 await page.wait_for_function("() => typeof DisconSchedule !== 'undefined' && DisconSchedule.fact", timeout=40000)
@@ -133,7 +134,7 @@ async def run(headless, streets):
                     log(f"HTTP {seen.get('status')} title={info[0]!r} text={' '.join(info[1].split())[:300]!r} html={len(info[2])} {info[2][:300]!r}")
                 except Exception as e2:
                     log(f"HTTP {seen.get('status')}, страницу не прочитать: {str(e2)[:120]}")
-                if attempt == 2:
+                if attempt == ATTEMPTS - 1:
                     raise
                 await asyncio.sleep(5)
         # график — с этой же страницы, отдельный заход fetch.py больше не нужен
